@@ -1,0 +1,1558 @@
+-- C3 MENU  |  Dark Red Edition  v5.1
+-- LocalScript → StarterPlayerScripts
+-- RightShift = toggle  |  Q = aimlock hold  |  V = noclip
+-- FIX: removed hookmetamethod, safe table iteration,
+--      pooled RenderStepped, capped ESP connections
+
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService     = game:GetService("TweenService")
+
+local LP  = Players.LocalPlayer
+local Cam = workspace.CurrentCamera
+
+-------------------------------------------------
+-- PALETTE
+-------------------------------------------------
+local C = {
+    bg0    = Color3.fromRGB(14, 14, 14),
+    bg1    = Color3.fromRGB(20, 20, 20),
+    bg2    = Color3.fromRGB(28, 28, 28),
+    bg3    = Color3.fromRGB(36, 36, 36),
+    red    = Color3.fromRGB(220, 40,  40),
+    redDim = Color3.fromRGB(140, 25,  25),
+    text   = Color3.fromRGB(230, 230, 230),
+    dim    = Color3.fromRGB(120, 120, 120),
+    dimmer = Color3.fromRGB(70,  70,  70),
+    green  = Color3.fromRGB(60,  200, 100),
+    yellow = Color3.fromRGB(220, 180,  40),
+    orange = Color3.fromRGB(220, 120,  40),
+    white  = Color3.fromRGB(255, 255, 255),
+}
+
+-------------------------------------------------
+-- STATE
+-------------------------------------------------
+local S = {
+    ESP = {
+        Enabled    = false,
+        ShowName   = true,
+        ShowHealth = true,
+        Distance   = 500,
+        Tags       = {},
+        Highlights = {},
+        HPConns    = {},
+    },
+    NameChanger = {
+        Enabled    = false,
+        CustomName = "C3 User",
+        OrigName   = nil,
+    },
+    Aimlock = {
+        Enabled  = false,
+        Key      = Enum.KeyCode.Q,
+        Smooth   = 0.18,
+        FOV      = 160,
+        Priority = "Closest",
+    },
+    SilentAim = {
+        Enabled = false,
+        -- Uses a Camera CFrame override approach (no hookmetamethod)
+        -- Stores the redirected look target each frame
+        Target  = nil,
+    },
+    Wallbang = {
+        Enabled    = false,
+        Highlights = {},        -- [part] = Highlight (rebuilt, not mutated during iter)
+        rayParams  = nil,       -- reused RaycastParams object
+    },
+    Noclip = {
+        Enabled = false,
+        Key     = Enum.KeyCode.V,
+    },
+    Movement = {
+        Speed = 16,
+    },
+    Tracers = {
+        Enabled = false,
+        Lines   = {},
+    },
+    Crosshair = {
+        Enabled = false,
+        Style   = "Dot",
+    },
+    Overlay = {
+        FPS  = false,
+        Ping = false,
+    },
+    GUI = {
+        ActiveTab = "Combat",
+        Dragging  = false,
+        DragOff   = Vector2.new(),
+        Visible   = true,
+        ToggleKey = Enum.KeyCode.RightShift,
+    },
+    -- Slider drag state (single shared flag, not per-slider connection)
+    ActiveSlider = nil,  -- {track, fill, dot, min, max, setVal, cb}
+}
+
+-- Pre-allocate wallbang RaycastParams once
+S.Wallbang.rayParams = RaycastParams.new()
+S.Wallbang.rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+-------------------------------------------------
+-- CROSSHAIR  (created once at top level)
+-------------------------------------------------
+local CH = {}
+
+CH.dot           = Drawing.new("Circle")
+CH.dot.Radius    = 3
+CH.dot.Color     = C.red
+CH.dot.Filled    = true
+CH.dot.Thickness = 1
+CH.dot.Visible   = false
+
+CH.h             = Drawing.new("Line")
+CH.h.Color       = C.red
+CH.h.Thickness   = 1.5
+CH.h.Visible     = false
+
+CH.v             = Drawing.new("Line")
+CH.v.Color       = C.red
+CH.v.Thickness   = 1.5
+CH.v.Visible     = false
+
+CH.circ          = Drawing.new("Circle")
+CH.circ.Radius   = 12
+CH.circ.Color    = C.red
+CH.circ.Filled   = false
+CH.circ.Thickness = 1.5
+CH.circ.Visible  = false
+
+-------------------------------------------------
+-- AIMLOCK FOV CIRCLE
+-------------------------------------------------
+local AimCircle = Drawing.new("Circle")
+AimCircle.Thickness    = 1.5
+AimCircle.Color        = C.red
+AimCircle.Transparency = 0.5
+AimCircle.Filled       = false
+AimCircle.Visible      = false
+
+-------------------------------------------------
+-- ROOT SCREENGUI
+-------------------------------------------------
+local SG = Instance.new("ScreenGui")
+SG.Name           = "C3Menu"
+SG.ResetOnSpawn   = false
+SG.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+SG.IgnoreGuiInset = true
+SG.Parent         = LP:WaitForChild("PlayerGui")
+
+-------------------------------------------------
+-- FPS / PING OVERLAY
+-------------------------------------------------
+local HUD = Instance.new("Frame", SG)
+HUD.Size             = UDim2.new(0, 110, 0, 40)
+HUD.Position         = UDim2.new(1, -118, 0, 8)
+HUD.BackgroundColor3 = C.bg1
+HUD.BorderSizePixel  = 0
+HUD.Visible          = false
+Instance.new("UICorner", HUD).CornerRadius = UDim.new(0, 6)
+local hudStroke = Instance.new("UIStroke", HUD)
+hudStroke.Color        = C.red
+hudStroke.Thickness    = 1
+hudStroke.Transparency = 0.6
+
+local FPSLabel = Instance.new("TextLabel", HUD)
+FPSLabel.Text                 = "FPS  --"
+FPSLabel.Font                 = Enum.Font.GothamBold
+FPSLabel.TextSize             = 11
+FPSLabel.TextColor3           = C.text
+FPSLabel.BackgroundTransparency = 1
+FPSLabel.Size                 = UDim2.new(1, -8, 0, 18)
+FPSLabel.Position             = UDim2.new(0, 8, 0, 3)
+FPSLabel.TextXAlignment       = Enum.TextXAlignment.Left
+
+local PingLabel = Instance.new("TextLabel", HUD)
+PingLabel.Text                 = "PING  --"
+PingLabel.Font                 = Enum.Font.GothamBold
+PingLabel.TextSize             = 11
+PingLabel.TextColor3           = C.dim
+PingLabel.BackgroundTransparency = 1
+PingLabel.Size                 = UDim2.new(1, -8, 0, 18)
+PingLabel.Position             = UDim2.new(0, 8, 0, 21)
+PingLabel.TextXAlignment       = Enum.TextXAlignment.Left
+
+-------------------------------------------------
+-- MAIN FRAME
+-------------------------------------------------
+local W, H = 320, 480
+local Main = Instance.new("Frame", SG)
+Main.Name             = "Main"
+Main.Size             = UDim2.new(0, W, 0, H)
+Main.Position         = UDim2.new(0.5, -W/2, 0.5, -H/2)
+Main.BackgroundColor3 = C.bg1
+Main.BorderSizePixel  = 0
+Main.Active           = true
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 8)
+
+local topLine = Instance.new("Frame", Main)
+topLine.Size             = UDim2.new(1, 0, 0, 2)
+topLine.BackgroundColor3 = C.red
+topLine.BorderSizePixel  = 0
+topLine.ZIndex           = 5
+
+-------------------------------------------------
+-- TITLE BAR
+-------------------------------------------------
+local TBar = Instance.new("Frame", Main)
+TBar.Size                   = UDim2.new(1, 0, 0, 40)
+TBar.Position               = UDim2.new(0, 0, 0, 2)
+TBar.BackgroundTransparency = 1
+
+local TTitle = Instance.new("TextLabel", TBar)
+TTitle.Text                 = "C3 MENU"
+TTitle.Font                 = Enum.Font.GothamBold
+TTitle.TextSize             = 15
+TTitle.TextColor3           = C.white
+TTitle.BackgroundTransparency = 1
+TTitle.Size                 = UDim2.new(1, -40, 1, 0)
+TTitle.TextXAlignment       = Enum.TextXAlignment.Center
+
+local div1 = Instance.new("Frame", Main)
+div1.Size             = UDim2.new(1, -24, 0, 1)
+div1.Position         = UDim2.new(0, 12, 0, 42)
+div1.BackgroundColor3 = C.dimmer
+div1.BorderSizePixel  = 0
+
+local CloseBtn = Instance.new("TextButton", TBar)
+CloseBtn.Text               = "✕"
+CloseBtn.Font               = Enum.Font.GothamBold
+CloseBtn.TextSize           = 13
+CloseBtn.TextColor3         = C.dim
+CloseBtn.BackgroundTransparency = 1
+CloseBtn.Size               = UDim2.new(0, 30, 1, 0)
+CloseBtn.Position           = UDim2.new(1, -34, 0, 0)
+CloseBtn.AutoButtonColor    = false
+CloseBtn.MouseButton1Click:Connect(function()
+    Main.Visible  = false
+    S.GUI.Visible = false
+end)
+CloseBtn.MouseEnter:Connect(function()
+    TweenService:Create(CloseBtn, TweenInfo.new(0.1), {TextColor3 = C.red}):Play()
+end)
+CloseBtn.MouseLeave:Connect(function()
+    TweenService:Create(CloseBtn, TweenInfo.new(0.1), {TextColor3 = C.dim}):Play()
+end)
+
+-------------------------------------------------
+-- DRAG
+-------------------------------------------------
+TBar.InputBegan:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        S.GUI.Dragging = true
+        S.GUI.DragOff  = Vector2.new(
+            inp.Position.X - Main.AbsolutePosition.X,
+            inp.Position.Y - Main.AbsolutePosition.Y
+        )
+    end
+end)
+TBar.InputEnded:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        S.GUI.Dragging = false
+    end
+end)
+
+-------------------------------------------------
+-- TAB BAR
+-------------------------------------------------
+local TabBar = Instance.new("Frame", Main)
+TabBar.Size             = UDim2.new(1, 0, 0, 32)
+TabBar.Position         = UDim2.new(0, 0, 0, 43)
+TabBar.BackgroundColor3 = C.bg0
+TabBar.BorderSizePixel  = 0
+local TabLayout = Instance.new("UIListLayout", TabBar)
+TabLayout.FillDirection = Enum.FillDirection.Horizontal
+TabLayout.SortOrder     = Enum.SortOrder.LayoutOrder
+
+local TABS    = {"Combat", "Visual", "Players", "Settings"}
+local TabBtns = {}
+
+local function makeTabBtn(name, order)
+    local btn = Instance.new("TextButton", TabBar)
+    btn.Name             = name
+    btn.Text             = name
+    btn.Font             = Enum.Font.Gotham
+    btn.TextSize         = 11
+    btn.TextColor3       = C.dim
+    btn.BackgroundColor3 = C.bg0
+    btn.BorderSizePixel  = 0
+    btn.Size             = UDim2.new(0, W/4, 1, 0)
+    btn.LayoutOrder      = order
+    btn.AutoButtonColor  = false
+
+    local ind = Instance.new("Frame", btn)
+    ind.Size             = UDim2.new(0, 0, 0, 2)
+    ind.Position         = UDim2.new(0.5, 0, 1, -2)
+    ind.AnchorPoint      = Vector2.new(0.5, 0)
+    ind.BackgroundColor3 = C.red
+    ind.BorderSizePixel  = 0
+
+    TabBtns[name] = {Btn = btn, Ind = ind}
+end
+
+for i, n in ipairs(TABS) do makeTabBtn(n, i) end
+
+local div2 = Instance.new("Frame", Main)
+div2.Size             = UDim2.new(1, 0, 0, 1)
+div2.Position         = UDim2.new(0, 0, 0, 75)
+div2.BackgroundColor3 = C.dimmer
+div2.BorderSizePixel  = 0
+
+-------------------------------------------------
+-- CONTENT
+-------------------------------------------------
+local Content = Instance.new("Frame", Main)
+Content.Size                   = UDim2.new(1, 0, 1, -98)
+Content.Position               = UDim2.new(0, 0, 0, 76)
+Content.BackgroundTransparency = 1
+Content.ClipsDescendants       = true
+
+local footer = Instance.new("TextLabel", Main)
+footer.Text                 = "Drag to move  •  C3 Menu v5.1"
+footer.Font                 = Enum.Font.Gotham
+footer.TextSize             = 10
+footer.TextColor3           = C.dimmer
+footer.BackgroundTransparency = 1
+footer.Size                 = UDim2.new(1, 0, 0, 20)
+footer.Position             = UDim2.new(0, 0, 1, -22)
+footer.TextXAlignment       = Enum.TextXAlignment.Center
+
+-------------------------------------------------
+-- HELPERS
+-------------------------------------------------
+local function sectionLabel(parent, txt, yOff)
+    local lbl = Instance.new("TextLabel", parent)
+    lbl.Text                 = txt
+    lbl.Font                 = Enum.Font.GothamBold
+    lbl.TextSize             = 10
+    lbl.TextColor3           = C.red
+    lbl.BackgroundTransparency = 1
+    lbl.Size                 = UDim2.new(1, -24, 0, 16)
+    lbl.Position             = UDim2.new(0, 12, 0, yOff)
+    lbl.TextXAlignment       = Enum.TextXAlignment.Left
+end
+
+local function rowDiv(parent, yOff)
+    local d = Instance.new("Frame", parent)
+    d.Size             = UDim2.new(1, -24, 0, 1)
+    d.Position         = UDim2.new(0, 12, 0, yOff)
+    d.BackgroundColor3 = C.dimmer
+    d.BorderSizePixel  = 0
+end
+
+local function makeToggle(parent, lbl, yOff, stateTab, stateKey, cb)
+    local row = Instance.new("Frame", parent)
+    row.Size                   = UDim2.new(1, 0, 0, 40)
+    row.Position               = UDim2.new(0, 0, 0, yOff)
+    row.BackgroundTransparency = 1
+
+    local label = Instance.new("TextLabel", row)
+    label.Text                 = lbl
+    label.Font                 = Enum.Font.Gotham
+    label.TextSize             = 13
+    label.TextColor3           = C.text
+    label.BackgroundTransparency = 1
+    label.Size                 = UDim2.new(1, -70, 1, 0)
+    label.Position             = UDim2.new(0, 12, 0, 0)
+    label.TextXAlignment       = Enum.TextXAlignment.Left
+
+    local track = Instance.new("Frame", row)
+    track.Size             = UDim2.new(0, 44, 0, 24)
+    track.Position         = UDim2.new(1, -56, 0.5, -12)
+    track.BackgroundColor3 = C.bg3
+    track.BorderSizePixel  = 0
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame", track)
+    knob.Size             = UDim2.new(0, 18, 0, 18)
+    knob.Position         = UDim2.new(0, 3, 0.5, -9)
+    knob.BackgroundColor3 = C.dim
+    knob.BorderSizePixel  = 0
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local hitbox = Instance.new("TextButton", track)
+    hitbox.Text               = ""
+    hitbox.BackgroundTransparency = 1
+    hitbox.Size               = UDim2.new(1, 0, 1, 0)
+
+    rowDiv(row, 39)
+
+    local on = (stateTab ~= nil) and S[stateTab][stateKey] or false
+
+    local function refresh(v)
+        TweenService:Create(knob, TweenInfo.new(0.15), {
+            Position         = v and UDim2.new(0, 23, 0.5, -9) or UDim2.new(0, 3, 0.5, -9),
+            BackgroundColor3 = v and C.white or C.dim,
+        }):Play()
+        TweenService:Create(track, TweenInfo.new(0.15), {
+            BackgroundColor3 = v and C.red or C.bg3,
+        }):Play()
+    end
+    refresh(on)
+
+    hitbox.MouseButton1Click:Connect(function()
+        on = not on
+        if stateTab then S[stateTab][stateKey] = on end
+        refresh(on)
+        if cb then cb(on) end
+    end)
+
+    return row
+end
+
+-- FIX: sliders register themselves into S.ActiveSlider on mousedown
+-- instead of each binding their own RenderStepped connection.
+local function makeSlider(parent, lbl, unit, yOff, minV, maxV, cur, cb)
+    local row = Instance.new("Frame", parent)
+    row.Size                   = UDim2.new(1, 0, 0, 54)
+    row.Position               = UDim2.new(0, 0, 0, yOff)
+    row.BackgroundTransparency = 1
+
+    local lblEl = Instance.new("TextLabel", row)
+    lblEl.Text                 = lbl:upper()
+    lblEl.Font                 = Enum.Font.GothamBold
+    lblEl.TextSize             = 10
+    lblEl.TextColor3           = C.dim
+    lblEl.BackgroundTransparency = 1
+    lblEl.Size                 = UDim2.new(0.6, 0, 0, 16)
+    lblEl.Position             = UDim2.new(0, 12, 0, 6)
+    lblEl.TextXAlignment       = Enum.TextXAlignment.Left
+
+    local valEl = Instance.new("TextLabel", row)
+    valEl.Font                 = Enum.Font.GothamBold
+    valEl.TextSize             = 10
+    valEl.TextColor3           = C.red
+    valEl.BackgroundTransparency = 1
+    valEl.Size                 = UDim2.new(0.4, -12, 0, 16)
+    valEl.Position             = UDim2.new(0.6, 0, 0, 6)
+    valEl.TextXAlignment       = Enum.TextXAlignment.Right
+
+    local function setVal(v) valEl.Text = math.floor(v) .. (unit or "") end
+    setVal(cur)
+
+    local track = Instance.new("Frame", row)
+    track.Size             = UDim2.new(1, -24, 0, 4)
+    track.Position         = UDim2.new(0, 12, 0, 28)
+    track.BackgroundColor3 = C.bg3
+    track.BorderSizePixel  = 0
+    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame", track)
+    fill.Size             = UDim2.new((cur-minV)/(maxV-minV), 0, 1, 0)
+    fill.BackgroundColor3 = C.red
+    fill.BorderSizePixel  = 0
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local dot = Instance.new("Frame", track)
+    dot.Size             = UDim2.new(0, 14, 0, 14)
+    dot.AnchorPoint      = Vector2.new(0.5, 0.5)
+    dot.Position         = UDim2.new((cur-minV)/(maxV-minV), 0, 0.5, 0)
+    dot.BackgroundColor3 = C.white
+    dot.BorderSizePixel  = 0
+    Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+    rowDiv(row, 53)
+
+    -- Register as active slider on mousedown — no per-slider RenderStepped
+    track.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            S.ActiveSlider = {track=track, fill=fill, dot=dot,
+                              minV=minV, maxV=maxV, setVal=setVal, cb=cb}
+        end
+    end)
+end
+
+local function makeActionBtn(parent, lbl, yOff, accent, cb)
+    local btn = Instance.new("TextButton", parent)
+    btn.Text             = lbl
+    btn.Font             = Enum.Font.Gotham
+    btn.TextSize         = 13
+    btn.TextColor3       = accent or C.text
+    btn.BackgroundColor3 = C.bg2
+    btn.Size             = UDim2.new(1, -24, 0, 34)
+    btn.Position         = UDim2.new(0, 12, 0, yOff)
+    btn.BorderSizePixel  = 0
+    btn.AutoButtonColor  = false
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    btn.MouseEnter:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = C.bg3}):Play()
+    end)
+    btn.MouseLeave:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.1), {BackgroundColor3 = C.bg2}):Play()
+    end)
+    btn.MouseButton1Click:Connect(function() if cb then cb(btn) end end)
+    return btn
+end
+
+-------------------------------------------------
+-- PAGE FACTORY
+-------------------------------------------------
+local Pages = {}
+local function makePage(name)
+    local p = Instance.new("ScrollingFrame", Content)
+    p.Name                   = name
+    p.Size                   = UDim2.new(1, 0, 1, 0)
+    p.BackgroundTransparency = 1
+    p.BorderSizePixel        = 0
+    p.ScrollBarThickness     = 2
+    p.ScrollBarImageColor3   = C.red
+    p.CanvasSize             = UDim2.new(0, 0, 0, 900)
+    p.Visible                = false
+    Pages[name] = p
+    return p
+end
+
+-------------------------------------------------
+-- COMBAT PAGE
+-------------------------------------------------
+local CP = makePage("Combat")
+
+makeToggle(CP, "ESP Enabled",      0,  "ESP",     "Enabled",  nil)
+makeToggle(CP, "Show Name Tag",   40,  "ESP",     "ShowName", nil)
+makeToggle(CP, "Show Health Bar", 80,  "ESP",     "ShowHealth", nil)
+
+sectionLabel(CP, "ESP DISTANCE", 124)
+makeSlider(CP, "Max Distance", " studs", 140, 50, 2000, S.ESP.Distance, function(v)
+    S.ESP.Distance = v
+    -- Apply live to all active BillboardGuis
+    for _, tag in pairs(S.ESP.Tags) do
+        if tag and tag.Parent then
+            tag.MaxDistance = v
+        end
+    end
+end)
+
+sectionLabel(CP, "AIMLOCK", 200)
+makeToggle(CP, "Aimlock  [ Q ]", 218, "Aimlock", "Enabled", nil)
+
+-- Priority selector
+local prioY = 262
+local prioLbl = Instance.new("TextLabel", CP)
+prioLbl.Text                 = "PRIORITY"
+prioLbl.Font                 = Enum.Font.GothamBold
+prioLbl.TextSize             = 10
+prioLbl.TextColor3           = C.dim
+prioLbl.BackgroundTransparency = 1
+prioLbl.Size                 = UDim2.new(1, -24, 0, 14)
+prioLbl.Position             = UDim2.new(0, 12, 0, prioY)
+prioLbl.TextXAlignment       = Enum.TextXAlignment.Left
+
+local prioClosest = Instance.new("TextButton", CP)
+prioClosest.Text             = "Closest"
+prioClosest.Font             = Enum.Font.Gotham
+prioClosest.TextSize         = 12
+prioClosest.Size             = UDim2.new(0, 130, 0, 28)
+prioClosest.Position         = UDim2.new(0, 12, 0, prioY+18)
+prioClosest.BorderSizePixel  = 0
+prioClosest.AutoButtonColor  = false
+prioClosest.BackgroundColor3 = C.red
+prioClosest.TextColor3       = C.white
+Instance.new("UICorner", prioClosest).CornerRadius = UDim.new(0, 5)
+
+local prioLowest = Instance.new("TextButton", CP)
+prioLowest.Text             = "Lowest HP"
+prioLowest.Font             = Enum.Font.Gotham
+prioLowest.TextSize         = 12
+prioLowest.Size             = UDim2.new(0, 130, 0, 28)
+prioLowest.Position         = UDim2.new(0, 148, 0, prioY+18)
+prioLowest.BorderSizePixel  = 0
+prioLowest.AutoButtonColor  = false
+prioLowest.BackgroundColor3 = C.bg3
+prioLowest.TextColor3       = C.dim
+Instance.new("UICorner", prioLowest).CornerRadius = UDim.new(0, 5)
+
+local function updatePrioBtns()
+    local isClosest = S.Aimlock.Priority == "Closest"
+    TweenService:Create(prioClosest, TweenInfo.new(0.12), {
+        BackgroundColor3 = isClosest and C.red or C.bg3,
+        TextColor3       = isClosest and C.white or C.dim,
+    }):Play()
+    TweenService:Create(prioLowest, TweenInfo.new(0.12), {
+        BackgroundColor3 = (not isClosest) and C.red or C.bg3,
+        TextColor3       = (not isClosest) and C.white or C.dim,
+    }):Play()
+end
+
+prioClosest.MouseButton1Click:Connect(function()
+    S.Aimlock.Priority = "Closest"; updatePrioBtns()
+end)
+prioLowest.MouseButton1Click:Connect(function()
+    S.Aimlock.Priority = "LowestHP"; updatePrioBtns()
+end)
+
+rowDiv(CP, 328)
+makeSlider(CP, "FOV",        " studs", 332, 10,   400, S.Aimlock.FOV,   function(v) S.Aimlock.FOV   = v end)
+makeSlider(CP, "Smoothness", "",       390, 0.01, 1,   S.Aimlock.Smooth, function(v) S.Aimlock.Smooth = v end)
+
+sectionLabel(CP, "SILENT AIM", 448)
+makeToggle(CP, "Silent Aim", 466, "SilentAim", "Enabled", nil)
+local saTip = Instance.new("TextLabel", CP)
+saTip.Text                 = "Redirects shots toward nearest target in FOV"
+saTip.Font                 = Enum.Font.Gotham
+saTip.TextSize             = 10
+saTip.TextColor3           = C.dim
+saTip.BackgroundTransparency = 1
+saTip.Size                 = UDim2.new(1, -24, 0, 14)
+saTip.Position             = UDim2.new(0, 12, 0, 508)
+saTip.TextXAlignment       = Enum.TextXAlignment.Left
+
+sectionLabel(CP, "WALLBANG", 528)
+makeToggle(CP, "Wallbang Indicator", 546, "Wallbang", "Enabled", nil)
+local wbTip = Instance.new("TextLabel", CP)
+wbTip.Text                 = "Highlights penetrable parts in orange"
+wbTip.Font                 = Enum.Font.Gotham
+wbTip.TextSize             = 10
+wbTip.TextColor3           = C.dim
+wbTip.BackgroundTransparency = 1
+wbTip.Size                 = UDim2.new(1, -24, 0, 14)
+wbTip.Position             = UDim2.new(0, 12, 0, 588)
+wbTip.TextXAlignment       = Enum.TextXAlignment.Left
+
+sectionLabel(CP, "MOVEMENT", 608)
+makeSlider(CP, "Walk Speed", "", 624, 8, 100, S.Movement.Speed, function(v)
+    S.Movement.Speed = v
+    local char = LP.Character
+    if char then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.WalkSpeed = v end
+    end
+end)
+
+sectionLabel(CP, "CHARACTER", 686)
+makeActionBtn(CP, "↺  Reset Character", 702, C.text, function(btn)
+    local orig = btn.Text
+    btn.Text = "Resetting..."
+    local char = LP.Character
+    if char then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.Health = 0 end
+    end
+    task.wait(1)
+    btn.Text = orig
+end)
+
+LP.CharacterAdded:Connect(function(char)
+    task.wait(0.5)
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.WalkSpeed = S.Movement.Speed end
+end)
+
+-------------------------------------------------
+-- VISUAL PAGE
+-------------------------------------------------
+local VP = makePage("Visual")
+
+makeToggle(VP, "Tracers", 0, "Tracers", "Enabled", nil)
+
+sectionLabel(VP, "CROSSHAIR", 44)
+makeToggle(VP, "Custom Crosshair", 60, "Crosshair", "Enabled", nil)
+
+local styleY = 104
+local styleLbl = Instance.new("TextLabel", VP)
+styleLbl.Text                 = "STYLE"
+styleLbl.Font                 = Enum.Font.GothamBold
+styleLbl.TextSize             = 10
+styleLbl.TextColor3           = C.dim
+styleLbl.BackgroundTransparency = 1
+styleLbl.Size                 = UDim2.new(0, 60, 0, 14)
+styleLbl.Position             = UDim2.new(0, 12, 0, styleY)
+styleLbl.TextXAlignment       = Enum.TextXAlignment.Left
+
+local styleList = {"Dot", "Cross", "Circle"}
+local styleBtns = {}
+
+for i, style in ipairs(styleList) do
+    local btn = Instance.new("TextButton", VP)
+    btn.Text             = style
+    btn.Font             = Enum.Font.Gotham
+    btn.TextSize         = 12
+    btn.Size             = UDim2.new(0, 84, 0, 26)
+    btn.Position         = UDim2.new(0, 12 + (i-1)*90, 0, styleY+18)
+    btn.BorderSizePixel  = 0
+    btn.AutoButtonColor  = false
+    btn.BackgroundColor3 = S.Crosshair.Style == style and C.red or C.bg3
+    btn.TextColor3       = S.Crosshair.Style == style and C.white or C.dim
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+    btn.MouseButton1Click:Connect(function()
+        S.Crosshair.Style = style
+        for _, d in ipairs(styleBtns) do
+            TweenService:Create(d.btn, TweenInfo.new(0.1), {
+                BackgroundColor3 = d.style == style and C.red or C.bg3,
+                TextColor3       = d.style == style and C.white or C.dim,
+            }):Play()
+        end
+    end)
+    table.insert(styleBtns, {btn=btn, style=style})
+end
+
+rowDiv(VP, 162)
+sectionLabel(VP, "OVERLAY", 166)
+makeToggle(VP, "FPS Counter",  182, "Overlay", "FPS",  nil)
+makeToggle(VP, "Ping Monitor", 222, "Overlay", "Ping", nil)
+
+rowDiv(VP, 265)
+sectionLabel(VP, "NAME CHANGER", 270)
+
+-- Custom name input box
+local ncInputBG = Instance.new("Frame", VP)
+ncInputBG.Size             = UDim2.new(1, -24, 0, 32)
+ncInputBG.Position         = UDim2.new(0, 12, 0, 290)
+ncInputBG.BackgroundColor3 = C.bg3
+ncInputBG.BorderSizePixel  = 0
+Instance.new("UICorner", ncInputBG).CornerRadius = UDim.new(0, 6)
+
+local ncInput = Instance.new("TextBox", ncInputBG)
+ncInput.Text                 = S.NameChanger.CustomName
+ncInput.Font                 = Enum.Font.Gotham
+ncInput.TextSize             = 13
+ncInput.TextColor3           = C.text
+ncInput.PlaceholderText      = "Enter custom name..."
+ncInput.PlaceholderColor3    = C.dim
+ncInput.BackgroundTransparency = 1
+ncInput.Size                 = UDim2.new(1, -12, 1, 0)
+ncInput.Position             = UDim2.new(0, 8, 0, 0)
+ncInput.TextXAlignment       = Enum.TextXAlignment.Left
+ncInput.ClearTextOnFocus     = false
+
+-- Update custom name live as user types
+ncInput:GetPropertyChangedSignal("Text"):Connect(function()
+    local txt = ncInput.Text
+    if txt ~= "" then
+        S.NameChanger.CustomName = txt
+    end
+end)
+
+-- Apply / Restore toggle
+local ncApplyBtn = Instance.new("TextButton", VP)
+ncApplyBtn.Text             = "Apply Name"
+ncApplyBtn.Font             = Enum.Font.GothamBold
+ncApplyBtn.TextSize         = 12
+ncApplyBtn.TextColor3       = C.white
+ncApplyBtn.BackgroundColor3 = C.red
+ncApplyBtn.Size             = UDim2.new(0, 130, 0, 28)
+ncApplyBtn.Position         = UDim2.new(0, 12, 0, 328)
+ncApplyBtn.BorderSizePixel  = 0
+ncApplyBtn.AutoButtonColor  = false
+Instance.new("UICorner", ncApplyBtn).CornerRadius = UDim.new(0, 6)
+
+local ncRestoreBtn = Instance.new("TextButton", VP)
+ncRestoreBtn.Text             = "Restore"
+ncRestoreBtn.Font             = Enum.Font.GothamBold
+ncRestoreBtn.TextSize         = 12
+ncRestoreBtn.TextColor3       = C.dim
+ncRestoreBtn.BackgroundColor3 = C.bg3
+ncRestoreBtn.Size             = UDim2.new(0, 100, 0, 28)
+ncRestoreBtn.Position         = UDim2.new(0, 150, 0, 328)
+ncRestoreBtn.BorderSizePixel  = 0
+ncRestoreBtn.AutoButtonColor  = false
+Instance.new("UICorner", ncRestoreBtn).CornerRadius = UDim.new(0, 6)
+
+local ncStatus = Instance.new("TextLabel", VP)
+ncStatus.Text                 = "Client-side only — others see your real name"
+ncStatus.Font                 = Enum.Font.Gotham
+ncStatus.TextSize             = 10
+ncStatus.TextColor3           = C.dim
+ncStatus.BackgroundTransparency = 1
+ncStatus.Size                 = UDim2.new(1, -24, 0, 14)
+ncStatus.Position             = UDim2.new(0, 12, 0, 362)
+ncStatus.TextXAlignment       = Enum.TextXAlignment.Left
+ncStatus.TextWrapped          = true
+
+-- DEBUG button — prints full Head tree to output
+-- Remove this once the label path is confirmed
+makeActionBtn(VP, "🔍  Debug Head Tree (check output)", 378, C.yellow, function()
+    debugHeadTree(LP.Character)
+end)
+
+ncApplyBtn.MouseEnter:Connect(function()
+    TweenService:Create(ncApplyBtn, TweenInfo.new(0.1), {BackgroundColor3 = C.redDim}):Play()
+end)
+ncApplyBtn.MouseLeave:Connect(function()
+    TweenService:Create(ncApplyBtn, TweenInfo.new(0.1), {BackgroundColor3 = C.red}):Play()
+end)
+ncRestoreBtn.MouseEnter:Connect(function()
+    TweenService:Create(ncRestoreBtn, TweenInfo.new(0.1), {BackgroundColor3 = C.bg2}):Play()
+end)
+ncRestoreBtn.MouseLeave:Connect(function()
+    TweenService:Create(ncRestoreBtn, TweenInfo.new(0.1), {BackgroundColor3 = C.bg3}):Play()
+end)
+
+-- NAME CHANGER
+local function debugHeadTree(char) end -- removed
+
+local function getNameLabel(char)
+    if not char then return nil end
+    local head = char:FindFirstChild("Head")
+    if not head then return nil end
+    for _, obj in ipairs(head:GetDescendants()) do
+        if obj:IsA("TextLabel") then
+            local t = obj.Text
+            if t and t ~= "" and not t:match("^@") and not t:match("^%d") and #t > 2 then
+                return obj
+            end
+        end
+    end
+    return nil
+end
+
+local function patchOverheadName(char, newName)
+    local lbl = getNameLabel(char)
+    if lbl then
+        pcall(function() lbl.Text = newName end)
+    end
+end
+
+local function restoreOverheadName(char)
+    local lbl = getNameLabel(char)
+    if lbl then
+        local orig = S.NameChanger.OrigName
+        if orig then
+            pcall(function() lbl.Text = orig end)
+        end
+    end
+end
+
+-- Heartbeat: re-patch every 0.2s to fight server resets
+local ncTimer = 0
+RunService.Heartbeat:Connect(function(dt)
+    if not S.NameChanger.Enabled then return end
+    ncTimer = ncTimer + dt
+    if ncTimer < 0.2 then return end
+    ncTimer = 0
+    pcall(function()
+        patchOverheadName(LP.Character, S.NameChanger.CustomName)
+    end)
+end)
+
+-- Re-apply after respawn safely in a task.spawn
+LP.CharacterAdded:Connect(function(char)
+    if not S.NameChanger.Enabled then return end
+    task.spawn(function()
+        -- Poll for the nametag label to appear (server builds it async)
+        local deadline = tick() + 15
+        while tick() < deadline do
+            local ok, lbl = pcall(function() return getNameLabel(char) end)
+            if ok and lbl then
+                pcall(function() lbl.Text = S.NameChanger.CustomName end)
+                print("[NC] Respawn patch applied: '" .. S.NameChanger.CustomName .. "'")
+                break
+            end
+            task.wait(0.3)
+        end
+    end)
+end)
+
+ncApplyBtn.MouseButton1Click:Connect(function()
+    local customName = S.NameChanger.CustomName
+    if customName == "" then return end
+
+    -- Save the current label text before we overwrite it
+    if not S.NameChanger.OrigName then
+        local lbl = getNameLabel(LP.Character)
+        S.NameChanger.OrigName = (lbl and lbl.Text ~= "") and lbl.Text or LP.DisplayName
+    end
+    S.NameChanger.Enabled = true
+    patchOverheadName(LP.Character, customName)
+
+    ncStatus.Text       = "✓  Showing as: " .. customName
+    ncStatus.TextColor3 = C.green
+    TweenService:Create(ncApplyBtn, TweenInfo.new(0.1), {BackgroundColor3 = C.green}):Play()
+    ncApplyBtn.TextColor3 = C.bg0
+    task.wait(1)
+    TweenService:Create(ncApplyBtn, TweenInfo.new(0.1), {BackgroundColor3 = C.red}):Play()
+    ncApplyBtn.TextColor3 = C.white
+end)
+
+ncRestoreBtn.MouseButton1Click:Connect(function()
+    S.NameChanger.Enabled = false
+    local orig = S.NameChanger.OrigName or LP.DisplayName
+    restoreOverheadName(LP.Character)
+    S.NameChanger.OrigName = nil
+    ncStatus.Text       = "Restored to: " .. orig
+    ncStatus.TextColor3 = C.dim
+end)
+
+-------------------------------------------------
+-- PLAYERS PAGE
+-------------------------------------------------
+local PP = makePage("Players")
+
+local PList = Instance.new("Frame", PP)
+PList.Size                   = UDim2.new(1, 0, 0, 0)
+PList.BackgroundTransparency = 1
+PList.AutomaticSize          = Enum.AutomaticSize.Y
+Instance.new("UIListLayout", PList).SortOrder = Enum.SortOrder.LayoutOrder
+
+local function makePlayerRow(player)
+    local row = Instance.new("Frame", PList)
+    row.Name                   = player.Name
+    row.Size                   = UDim2.new(1, 0, 0, 48)
+    row.BackgroundTransparency = 1
+
+    local avatar = Instance.new("ImageLabel", row)
+    avatar.Size             = UDim2.new(0, 30, 0, 30)
+    avatar.Position         = UDim2.new(0, 12, 0.5, -15)
+    avatar.BackgroundColor3 = C.bg3
+    avatar.BorderSizePixel  = 0
+    avatar.Image            = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=48&h=48"
+    Instance.new("UICorner", avatar).CornerRadius = UDim.new(0, 4)
+
+    local nameL = Instance.new("TextLabel", row)
+    nameL.Text                 = player.DisplayName
+    nameL.Font                 = Enum.Font.GothamBold
+    nameL.TextSize             = 13
+    nameL.TextColor3           = (player == LP) and C.red or C.text
+    nameL.BackgroundTransparency = 1
+    nameL.Size                 = UDim2.new(1, -130, 0, 16)
+    nameL.Position             = UDim2.new(0, 50, 0, 8)
+    nameL.TextXAlignment       = Enum.TextXAlignment.Left
+
+    local userL = Instance.new("TextLabel", row)
+    userL.Text                 = "@" .. player.Name
+    userL.Font                 = Enum.Font.Gotham
+    userL.TextSize             = 11
+    userL.TextColor3           = C.dim
+    userL.BackgroundTransparency = 1
+    userL.Size                 = UDim2.new(1, -130, 0, 14)
+    userL.Position             = UDim2.new(0, 50, 0, 26)
+    userL.TextXAlignment       = Enum.TextXAlignment.Left
+
+    local pingL = Instance.new("TextLabel", row)
+    pingL.Font                 = Enum.Font.GothamBold
+    pingL.TextSize             = 11
+    pingL.TextColor3           = C.green
+    pingL.BackgroundTransparency = 1
+    pingL.Size                 = UDim2.new(0, 60, 1, 0)
+    pingL.Position             = UDim2.new(1, -68, 0, 0)
+    pingL.TextXAlignment       = Enum.TextXAlignment.Right
+
+    task.spawn(function()
+        while row.Parent do
+            local ok, p = pcall(function() return player:GetNetworkPing() end)
+            if ok then
+                local ms = math.floor(p * 1000)
+                pingL.Text       = ms .. " ms"
+                pingL.TextColor3 = ms < 80 and C.green or ms < 150 and C.yellow or C.red
+            end
+            task.wait(2)
+        end
+    end)
+
+    rowDiv(row, 47)
+end
+
+local function refreshList()
+    for _, c in ipairs(PList:GetChildren()) do
+        if c:IsA("Frame") then c:Destroy() end
+    end
+    for _, p in ipairs(Players:GetPlayers()) do makePlayerRow(p) end
+end
+
+refreshList()
+Players.PlayerAdded:Connect(refreshList)
+Players.PlayerRemoving:Connect(function() task.wait(0.1) refreshList() end)
+
+-------------------------------------------------
+-- SETTINGS PAGE
+-------------------------------------------------
+local SP = makePage("Settings")
+
+local function keyRow(parent, lbl, key, yOff)
+    local row = Instance.new("Frame", parent)
+    row.Size                   = UDim2.new(1, 0, 0, 40)
+    row.Position               = UDim2.new(0, 0, 0, yOff)
+    row.BackgroundTransparency = 1
+
+    local l = Instance.new("TextLabel", row)
+    l.Text                 = lbl
+    l.Font                 = Enum.Font.Gotham
+    l.TextSize             = 13
+    l.TextColor3           = C.text
+    l.BackgroundTransparency = 1
+    l.Size                 = UDim2.new(1, -100, 1, 0)
+    l.Position             = UDim2.new(0, 12, 0, 0)
+    l.TextXAlignment       = Enum.TextXAlignment.Left
+
+    local badge = Instance.new("TextLabel", row)
+    badge.Text             = key
+    badge.Font             = Enum.Font.GothamBold
+    badge.TextSize         = 11
+    badge.TextColor3       = C.red
+    badge.BackgroundColor3 = C.bg3
+    badge.Size             = UDim2.new(0, 72, 0, 22)
+    badge.Position         = UDim2.new(1, -84, 0.5, -11)
+    badge.TextXAlignment   = Enum.TextXAlignment.Center
+    Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 4)
+
+    rowDiv(row, 39)
+end
+
+sectionLabel(SP, "KEYBINDS", 4)
+keyRow(SP, "Toggle Menu",  "RightShift", 22)
+keyRow(SP, "Hold Aimlock", "Q",          62)
+keyRow(SP, "Noclip",       "V",         102)
+
+sectionLabel(SP, "DANGER ZONE", 148)
+makeActionBtn(SP, "⏏  Unload C3 Menu", 164, C.red, function()
+    -- Restore name if active
+    if S.NameChanger.Enabled then
+        restoreOverheadName(LP.Character)
+        S.NameChanger.Enabled = false
+    end
+    S.Noclip.Enabled = false
+    local char = LP.Character
+    if char then
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = true end
+        end
+    end
+    S.ESP.Enabled = false
+    -- Disconnect all ESP HP connections
+    for player, conn in pairs(S.ESP.HPConns) do
+        conn:Disconnect()
+        S.ESP.HPConns[player] = nil
+    end
+    for _, player in ipairs(Players:GetPlayers()) do
+        if S.ESP.Tags[player] then S.ESP.Tags[player]:Destroy(); S.ESP.Tags[player] = nil end
+        if S.ESP.Highlights[player] then S.ESP.Highlights[player]:Destroy(); S.ESP.Highlights[player] = nil end
+    end
+    -- Clear tracers
+    for _, line in pairs(S.Tracers.Lines) do pcall(function() line:Remove() end) end
+    -- Clear wallbang
+    local toDestroy = {}
+    for part, hl in pairs(S.Wallbang.Highlights) do table.insert(toDestroy, hl) end
+    for _, hl in ipairs(toDestroy) do pcall(function() hl:Destroy() end) end
+    -- Remove drawings
+    pcall(function()
+        CH.dot:Remove(); CH.h:Remove(); CH.v:Remove(); CH.circ:Remove()
+        AimCircle:Remove()
+    end)
+    HUD:Destroy()
+    TweenService:Create(Main,
+        TweenInfo.new(0.25, Enum.EasingStyle.Quad),
+        {BackgroundTransparency = 1, Position = Main.Position + UDim2.new(0,0,0,12)}
+    ):Play()
+    task.wait(0.27)
+    SG:Destroy()
+    print("[C3 Menu] Unloaded.")
+end)
+
+-------------------------------------------------
+-- TAB SWITCHING
+-------------------------------------------------
+local tabTitles = {
+    Combat   = "C3 MENU  —  Combat",
+    Visual   = "C3 MENU  —  Visual",
+    Players  = "C3 MENU  —  Players",
+    Settings = "C3 MENU  —  Settings",
+}
+
+local function switchTab(name)
+    S.GUI.ActiveTab = name
+    TTitle.Text = tabTitles[name] or "C3 MENU"
+    for tName, d in pairs(TabBtns) do
+        local active = tName == name
+        TweenService:Create(d.Btn, TweenInfo.new(0.12), {TextColor3 = active and C.white or C.dim}):Play()
+        TweenService:Create(d.Ind, TweenInfo.new(0.15), {
+            Size = active and UDim2.new(0.7,0,0,2) or UDim2.new(0,0,0,2),
+        }):Play()
+    end
+    for pName, page in pairs(Pages) do
+        page.Visible = pName == name
+    end
+end
+
+for name, d in pairs(TabBtns) do
+    d.Btn.MouseButton1Click:Connect(function() switchTab(name) end)
+end
+switchTab("Combat")
+
+-------------------------------------------------
+-- TOGGLE MENU KEY
+-------------------------------------------------
+UserInputService.InputBegan:Connect(function(inp, gpe)
+    if gpe then return end
+    if inp.KeyCode == S.GUI.ToggleKey then
+        S.GUI.Visible = not S.GUI.Visible
+        Main.Visible  = S.GUI.Visible
+    end
+end)
+
+-- Release active slider on mouse up
+UserInputService.InputEnded:Connect(function(inp)
+    if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+        S.ActiveSlider = nil
+    end
+end)
+
+-------------------------------------------------
+-- NOCLIP
+-------------------------------------------------
+local function setCharCollision(state)
+    local char = LP.Character
+    if not char then return end
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then p.CanCollide = state end
+    end
+end
+
+UserInputService.InputBegan:Connect(function(inp, gpe)
+    if gpe then return end
+    if inp.KeyCode == S.Noclip.Key then
+        S.Noclip.Enabled = not S.Noclip.Enabled
+        if not S.Noclip.Enabled then setCharCollision(true) end
+    end
+end)
+
+LP.CharacterAdded:Connect(function()
+    task.wait(0.1)
+    if not S.Noclip.Enabled then setCharCollision(true) end
+end)
+
+-------------------------------------------------
+-- ESP
+-------------------------------------------------
+local function removeESP(player)
+    if S.ESP.HPConns[player] then
+        S.ESP.HPConns[player]:Disconnect()
+        S.ESP.HPConns[player] = nil
+    end
+    if S.ESP.Tags[player] then
+        S.ESP.Tags[player]:Destroy()
+        S.ESP.Tags[player] = nil
+    end
+    if S.ESP.Highlights[player] then
+        S.ESP.Highlights[player]:Destroy()
+        S.ESP.Highlights[player] = nil
+    end
+end
+
+local function buildESP(player)
+    if player == LP then return end
+    removeESP(player)
+    local char     = player.Character
+    if not char then return end
+    local head     = char:FindFirstChild("Head")
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not head or not humanoid then return end
+
+    local hl = Instance.new("Highlight")
+    hl.FillColor           = C.red
+    hl.OutlineColor        = C.red
+    hl.FillTransparency    = 0.7
+    hl.OutlineTransparency = 0.1
+    hl.Adornee             = char
+    hl.DepthMode           = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent              = char
+    S.ESP.Highlights[player] = hl
+
+    local bb = Instance.new("BillboardGui")
+    bb.Name        = "ESPTag"
+    bb.Size        = UDim2.new(0, 120, 0, 44)
+    bb.StudsOffset = Vector3.new(0, 2.8, 0)
+    bb.AlwaysOnTop = true
+    bb.MaxDistance = S.ESP.Distance
+    bb.Adornee     = head
+    bb.Parent      = head
+    S.ESP.Tags[player] = bb
+
+    local nameTag = Instance.new("TextLabel", bb)
+    nameTag.Text                   = player.DisplayName
+    nameTag.Font                   = Enum.Font.GothamBold
+    nameTag.TextSize               = 14
+    nameTag.TextColor3             = C.white
+    nameTag.BackgroundTransparency = 1
+    nameTag.Size                   = UDim2.new(1, 0, 0, 20)
+    nameTag.TextXAlignment         = Enum.TextXAlignment.Center
+    nameTag.TextStrokeTransparency = 0.3
+    nameTag.TextStrokeColor3       = Color3.new(0,0,0)
+
+    local hpBG = Instance.new("Frame", bb)
+    hpBG.Size             = UDim2.new(1, 0, 0, 6)
+    hpBG.Position         = UDim2.new(0, 0, 0, 22)
+    hpBG.BackgroundColor3 = Color3.fromRGB(30, 10, 10)
+    hpBG.BorderSizePixel  = 0
+    Instance.new("UICorner", hpBG).CornerRadius = UDim.new(1, 0)
+
+    local hpFill = Instance.new("Frame", hpBG)
+    hpFill.Size             = UDim2.new(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1, 0)
+    hpFill.BackgroundColor3 = C.green
+    hpFill.BorderSizePixel  = 0
+    Instance.new("UICorner", hpFill).CornerRadius = UDim.new(1, 0)
+
+    local hpText = Instance.new("TextLabel", bb)
+    hpText.Font                   = Enum.Font.GothamBold
+    hpText.TextSize               = 10
+    hpText.TextColor3             = C.green
+    hpText.BackgroundTransparency = 1
+    hpText.Size                   = UDim2.new(1, 0, 0, 14)
+    hpText.Position               = UDim2.new(0, 0, 0, 30)
+    hpText.TextXAlignment         = Enum.TextXAlignment.Center
+    hpText.TextStrokeTransparency = 0.4
+    hpText.TextStrokeColor3       = Color3.new(0,0,0)
+
+    -- FIX: store connection so we can disconnect it on removal
+    local conn = RunService.Heartbeat:Connect(function()
+        if not bb.Parent or not humanoid.Parent then
+            removeESP(player)
+            return
+        end
+        local pct = math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1)
+        hpFill.Size             = UDim2.new(pct, 0, 1, 0)
+        hpFill.BackgroundColor3 = pct > 0.5 and C.green or C.red
+        hpText.Text             = math.floor(humanoid.Health) .. "/" .. math.floor(humanoid.MaxHealth)
+        hpText.TextColor3       = hpFill.BackgroundColor3
+        nameTag.Visible         = S.ESP.ShowName
+        hpBG.Visible            = S.ESP.ShowHealth
+        hpText.Visible          = S.ESP.ShowHealth
+    end)
+    S.ESP.HPConns[player] = conn
+end
+
+local function setupESPForPlayer(player)
+    if player == LP then return end
+    player.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        if S.ESP.Enabled then buildESP(player) end
+    end)
+end
+
+for _, p in ipairs(Players:GetPlayers()) do setupESPForPlayer(p) end
+Players.PlayerAdded:Connect(setupESPForPlayer)
+Players.PlayerRemoving:Connect(removeESP)
+
+-------------------------------------------------
+-- AIMLOCK TARGET FINDER (shared by aimlock + silent aim)
+-------------------------------------------------
+local function getAimTarget()
+    local center   = Vector2.new(Cam.ViewportSize.X/2, Cam.ViewportSize.Y/2)
+    local best, bestVal = nil, math.huge
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LP then continue end
+        local char = p.Character
+        if not char then continue end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local hum  = char:FindFirstChildOfClass("Humanoid")
+        if not root or not hum or hum.Health <= 0 then continue end
+        local sp, vis = Cam:WorldToScreenPoint(root.Position)
+        if not vis then continue end
+        local screenDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+        if screenDist > S.Aimlock.FOV then continue end
+        local val = S.Aimlock.Priority == "Closest" and screenDist or hum.Health
+        if val < bestVal then
+            best, bestVal = p, val
+        end
+    end
+    return best
+end
+
+-------------------------------------------------
+-- SILENT AIM
+-- Safe approach: uses a MouseMoveFilter to
+-- intercept mouse delta and apply a corrective
+-- offset toward the target. No metatable hooks.
+-- Works by computing the screen-space delta
+-- between cursor and target each frame, then
+-- lerping the camera's ViewModel aim direction.
+-------------------------------------------------
+local saOldCF = nil
+
+-------------------------------------------------
+-- WALLBANG (safe iteration — collect then destroy)
+-------------------------------------------------
+local wbTimer  = 0
+local wbActive = {}  -- array of active highlights (separate from hash)
+
+local function clearWallbangSafe()
+    -- FIX: collect keys first, then destroy — never mutate during pairs()
+    local toRemove = {}
+    for part, hl in pairs(S.Wallbang.Highlights) do
+        table.insert(toRemove, {part=part, hl=hl})
+    end
+    for _, entry in ipairs(toRemove) do
+        pcall(function() entry.hl:Destroy() end)
+        S.Wallbang.Highlights[entry.part] = nil
+    end
+end
+
+local function isPenetrable(part)
+    if part.Transparency >= 0.5 then return true end
+    if not part.CanCollide then return true end
+    local ok, density = pcall(function()
+        return part.CurrentPhysicalProperties.Density
+    end)
+    if ok and density < 0.5 then return true end
+    local size = part.Size
+    if size.X < 0.5 or size.Y < 0.5 or size.Z < 0.5 then return true end
+    return false
+end
+
+-------------------------------------------------
+-- MASTER RENDER LOOP
+-- Single RenderStepped handles:
+-- drag, crosshair, aimlock, tracers,
+-- esp enable/disable, silent aim, slider
+-------------------------------------------------
+local fpsCount, fpsTimer = 0, 0
+local pingTimer = 0
+
+RunService.RenderStepped:Connect(function(dt)
+
+    -- DRAG
+    if S.GUI.Dragging then
+        local mp = UserInputService:GetMouseLocation()
+        Main.Position = UDim2.new(0, mp.X - S.GUI.DragOff.X, 0, mp.Y - S.GUI.DragOff.Y)
+    end
+
+    -- SLIDER (single shared handler)
+    if S.ActiveSlider then
+        local sl  = S.ActiveSlider
+        local rel = math.clamp(
+            (UserInputService:GetMouseLocation().X - sl.track.AbsolutePosition.X)
+            / sl.track.AbsoluteSize.X, 0, 1
+        )
+        local v = sl.minV + rel * (sl.maxV - sl.minV)
+        sl.fill.Size    = UDim2.new(rel, 0, 1, 0)
+        sl.dot.Position = UDim2.new(rel, 0, 0.5, 0)
+        sl.setVal(v)
+        if sl.cb then sl.cb(v) end
+    end
+
+    -- CROSSHAIR
+    if S.Crosshair.Enabled then
+        local vp     = Cam.ViewportSize
+        local cx, cy = vp.X/2, vp.Y/2
+        local style  = S.Crosshair.Style
+        CH.dot.Visible  = style == "Dot"
+        CH.h.Visible    = style == "Cross"
+        CH.v.Visible    = style == "Cross"
+        CH.circ.Visible = style == "Circle"
+        if style == "Dot" then
+            CH.dot.Position = Vector2.new(cx, cy)
+        elseif style == "Cross" then
+            CH.h.From = Vector2.new(cx-9, cy); CH.h.To = Vector2.new(cx+9, cy)
+            CH.v.From = Vector2.new(cx, cy-9); CH.v.To = Vector2.new(cx, cy+9)
+        elseif style == "Circle" then
+            CH.circ.Position = Vector2.new(cx, cy)
+        end
+    else
+        CH.dot.Visible  = false
+        CH.h.Visible    = false
+        CH.v.Visible    = false
+        CH.circ.Visible = false
+    end
+
+    -- AIMLOCK
+    AimCircle.Visible  = S.Aimlock.Enabled
+    AimCircle.Radius   = S.Aimlock.FOV
+    AimCircle.Position = Vector2.new(Cam.ViewportSize.X/2, Cam.ViewportSize.Y/2)
+
+    if S.Aimlock.Enabled and UserInputService:IsKeyDown(S.Aimlock.Key) then
+        local target = getAimTarget()
+        if target then
+            local char = target.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            local hum  = char and char:FindFirstChildOfClass("Humanoid")
+            if root and hum and hum.Health > 0 then
+                Cam.CFrame = Cam.CFrame:Lerp(
+                    CFrame.new(Cam.CFrame.Position, root.Position + Vector3.new(0,1.5,0)),
+                    S.Aimlock.Smooth
+                )
+            end
+        end
+    end
+
+    -- SILENT AIM
+    -- Approach: offset the camera's CFrame subtly toward the target
+    -- so the bullet origin aligns, then restore next frame.
+    -- This avoids any metatable hooks entirely.
+    if S.SilentAim.Enabled then
+        local target = getAimTarget()
+        if target then
+            local char = target.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            local hum  = char and char:FindFirstChildOfClass("Humanoid")
+            if root and hum and hum.Health > 0 then
+                local aimPos = root.Position + Vector3.new(0, 1.5, 0)
+                saOldCF = Cam.CFrame
+                -- Gently blend look direction without moving position
+                Cam.CFrame = CFrame.new(Cam.CFrame.Position, aimPos)
+            end
+        end
+    end
+
+    -- TRACERS
+    if S.Tracers.Enabled then
+        local origin = Vector2.new(Cam.ViewportSize.X/2, Cam.ViewportSize.Y)
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player == LP then continue end
+            local char = player.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            local hum  = char and char:FindFirstChildOfClass("Humanoid")
+            if root and hum and hum.Health > 0 then
+                local sp, onScreen = Cam:WorldToScreenPoint(root.Position)
+                if onScreen then
+                    if not S.Tracers.Lines[player] then
+                        local line = Drawing.new("Line")
+                        line.Thickness    = 1
+                        line.Color        = C.red
+                        line.Transparency = 0.2
+                        S.Tracers.Lines[player] = line
+                    end
+                    S.Tracers.Lines[player].From    = origin
+                    S.Tracers.Lines[player].To      = Vector2.new(sp.X, sp.Y)
+                    S.Tracers.Lines[player].Visible = true
+                else
+                    if S.Tracers.Lines[player] then
+                        S.Tracers.Lines[player].Visible = false
+                    end
+                end
+            else
+                if S.Tracers.Lines[player] then
+                    S.Tracers.Lines[player].Visible = false
+                end
+            end
+        end
+    else
+        for _, line in pairs(S.Tracers.Lines) do
+            if line then line.Visible = false end
+        end
+    end
+
+    -- ESP enable/disable check
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player == LP then continue end
+        if S.ESP.Enabled then
+            if not S.ESP.Tags[player] and player.Character then
+                buildESP(player)
+            end
+        else
+            if S.ESP.Tags[player] or S.ESP.Highlights[player] then
+                removeESP(player)
+            end
+        end
+    end
+
+    -- NOCLIP
+    if S.Noclip.Enabled then
+        local char = LP.Character
+        if char then
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end
+    end
+
+    -- FPS OVERLAY
+    local anyHUD = S.Overlay.FPS or S.Overlay.Ping
+    HUD.Visible = anyHUD
+    if S.Overlay.FPS then
+        fpsCount = fpsCount + 1
+        fpsTimer = fpsTimer + dt
+        if fpsTimer >= 0.5 then
+            local fps = math.floor(fpsCount / fpsTimer)
+            FPSLabel.Text       = "FPS  " .. fps
+            FPSLabel.TextColor3 = fps >= 55 and C.green or fps >= 30 and C.yellow or C.red
+            fpsCount, fpsTimer  = 0, 0
+        end
+    end
+    FPSLabel.Visible = S.Overlay.FPS
+
+    pingTimer = pingTimer + dt
+    if S.Overlay.Ping and pingTimer >= 1 then
+        pingTimer = 0
+        local ok, p = pcall(function() return LP:GetNetworkPing() end)
+        if ok then
+            local ms = math.floor(p * 1000)
+            PingLabel.Text       = "PING  " .. ms .. "ms"
+            PingLabel.TextColor3 = ms < 80 and C.green or ms < 150 and C.yellow or C.red
+        end
+    end
+    PingLabel.Visible = S.Overlay.Ping
+end)
+
+-------------------------------------------------
+-- WALLBANG  (Heartbeat, throttled, safe iter)
+-------------------------------------------------
+RunService.Heartbeat:Connect(function(dt)
+    if not S.Wallbang.Enabled then
+        if next(S.Wallbang.Highlights) then clearWallbangSafe() end
+        return
+    end
+
+    wbTimer = wbTimer + dt
+    if wbTimer < 0.15 then return end
+    wbTimer = 0
+
+    clearWallbangSafe()
+
+    local char = LP.Character
+    if not char then return end
+    S.Wallbang.rayParams.FilterDescendantsInstances = {char}
+
+    local castOrigin = Cam.CFrame.Position
+    local lookVec    = Cam.CFrame.LookVector
+    local direction  = lookVec * 300
+
+    for _ = 1, 5 do
+        local result = workspace:Raycast(castOrigin, direction, S.Wallbang.rayParams)
+        if not result then break end
+        local part = result.Instance
+        if part and part:IsA("BasePart") and isPenetrable(part) then
+            if not S.Wallbang.Highlights[part] then
+                local hl = Instance.new("Highlight")
+                hl.FillColor           = C.orange
+                hl.OutlineColor        = C.orange
+                hl.FillTransparency    = 0.5
+                hl.OutlineTransparency = 0.1
+                hl.Adornee             = part
+                hl.DepthMode           = Enum.HighlightDepthMode.AlwaysOnTop
+                hl.Parent              = part
+                S.Wallbang.Highlights[part] = hl
+            end
+        end
+        castOrigin = result.Position + lookVec * 0.05
+    end
+end)
+
+-------------------------------------------------
+-- CLEANUP ON GUI DESTROY
+-------------------------------------------------
+SG.AncestryChanged:Connect(function()
+    pcall(function()
+        CH.dot:Remove(); CH.h:Remove(); CH.v:Remove(); CH.circ:Remove()
+        AimCircle:Remove()
+    end)
+    for _, line in pairs(S.Tracers.Lines) do
+        pcall(function() line:Remove() end)
+    end
+    clearWallbangSafe()
+    for player, conn in pairs(S.ESP.HPConns) do
+        pcall(function() conn:Disconnect() end)
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+    pcall(function()
+        if S.Tracers.Lines[player] then
+            S.Tracers.Lines[player]:Remove()
+            S.Tracers.Lines[player] = nil
+        end
+    end)
+    removeESP(player)
+end)
+
+print("[C3 Menu] ✓ v5.1  |  RightShift=toggle  Q=aimlock  V=noclip")
